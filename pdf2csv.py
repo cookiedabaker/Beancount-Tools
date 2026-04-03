@@ -11,6 +11,20 @@ import pymupdf
 import os
 import pandas as pd
 from time import strptime
+import csv
+
+_BBOX = {}
+_TABLE_X_BOUNDS = {}
+### TD Savings Account ###
+_TABLE_X_BOUNDS["TD"] = [60, 204, 312, 408, 450, 548] # left to right
+# After 2022
+_BBOX["TD Savings >2020"] = [40, 280, 580, 612] # top to bottom
+# before 2022
+_BBOX["TD Savings <2020"] = [40, 300, 580, 612] # top to bottom
+
+class StatementPDF():
+    def __init__(self, statement_path):
+        self.doc = pymupdf.open(statement_path)
 
 def get_resolution(
         page_size: list, 
@@ -19,7 +33,7 @@ def get_resolution(
     
     """Gets the cropbox resolution of a page from a PDF.
     
-    Arguemnts:
+    Arguements:
         page_size: the physical dimensions of the page. [x dimension, y dimension]
         page: the page to get values from.
         check: whether to check if the resolution is the same in x and y.
@@ -153,23 +167,57 @@ def make_dataframe(table: list, list_type='full') -> pd.DataFrame:
         return pd.DataFrame(table, columns=["Description", "Withdrawals", "Deposits", "Date", "Balance"])
 
 
-if __name__ == "__main__":
-    from settings import STATEMENT_PATH, STATEMENT_FOLDER
+def _extract_words(input_file):
+    with pymupdf.open(input_file) as doc:
+        for i, page in enumerate(doc):
+            print(f"\n--- Page {i+1} ---")
+            print(page.get_text())
 
-    bbox = {}
-    ### TD Savings Account ###
-    table_x_bounds = [60, 204, 312, 408, 450, 548] # left to right
-    # After 2022
-    bbox["TD Savings >2020"] = [40, 280, 580, 612] # top to bottom
-    # before 2022
-    bbox["TD Savings <2020"] = [40, 300, 580, 612] # top to bottom
+def _extract_words_to_csv(pdf_path, output_csv):
+    """
+    Extract all words from a PDF with their coordinates.
+    Columns: page, x0, y0, x1, y1, word
+    """
+    rows = []
+
+    with pymupdf.open(pdf_path) as doc:
+        for page_num, page in enumerate(doc):
+            words = page.get_text("words")
+            # Each word: (x0, y0, x1, y1, text, block_no, line_no, word_no)
+            for word in words:
+                x0, y0, x1, y1, text, block_no, line_no, word_no = word
+                rows.append({
+                    "page": page_num + 1,
+                    "x0": round(x0, 2),
+                    "y0": round(y0, 2),
+                    "x1": round(x1, 2),
+                    "y1": round(y1, 2),
+                    "text": text,
+                    "block": block_no,
+                    "line": line_no,
+                })
+
+    with open(output_csv, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["page","x0","y0","x1","y1","text","block","line"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    from settings import STATEMENT_PATH, STATEMENT_NAME
+
+    file_input = STATEMENT_PATH + STATEMENT_NAME
+
+    _extract_words_to_csv(file_input, "words.csv")
+
+    
 
     # ### TD Checking Account ###
     # bbox = [20, 280, 580, 612]
     # # bbox = [20, 280, 580, 500] # top to bottom
     # table_x_bounds = [60, 204, 312, 408, 450, 548] # left to right
 
-    print(make_dataframe(get_table(STATEMENT_PATH, bbox["TD Savings <2020"], table_x_bounds)))
+    # print(make_dataframe(get_table(STATEMENT_PATH, bbox["TD Savings <2020"], table_x_bounds)))
 
     # df_list = []
     # for statement in os.listdir(STATEMENT_FOLDER):
@@ -187,7 +235,3 @@ if __name__ == "__main__":
     #     # print(df[:-1])
     #     for row in df:
     #         df_list.append(row)
-        
-    # print(df_list)
-    # final_df = pd.DataFrame(df_list, columns=["Description", "Withdrawals", "Deposits", "Date", "Balance"])
-    # print(final_df)
