@@ -3,235 +3,324 @@
 # Created on: 2024-12-12
 
 """
-psd2csv.py converts bank statements in PDF format to a usable csv format for
-    further use in beancount imports.
+psd2csv.py converts bank statements in PDF format to a usable csv table 
+    format for further use in beancount imports.
 """
 
 import pymupdf
-import os
-import pandas as pd
-from time import strptime
 import csv
+import re
+from dataclasses import dataclass, field
+from typing import Optional
 
-_BBOX = {}
-_TABLE_X_BOUNDS = {}
-### TD Savings Account ###
-_TABLE_X_BOUNDS["TD"] = [60, 204, 312, 408, 450, 548] # left to right
-# After 2022
-_BBOX["TD Savings >2020"] = [40, 280, 580, 612] # top to bottom
-# before 2022
-_BBOX["TD Savings <2020"] = [40, 300, 580, 612] # top to bottom
 
-class StatementPDF():
-    def __init__(self, statement_path):
-        self.doc = pymupdf.open(statement_path)
+### Table Layout ###
 
-def get_resolution(
-        page_size: list, 
-        page: pymupdf.Document, 
-        check=True) -> dict:
-    
-    """Gets the cropbox resolution of a page from a PDF.
-    
-    Arguements:
-        page_size: the physical dimensions of the page. [x dimension, y dimension]
-        page: the page to get values from.
-        check: whether to check if the resolution is the same in x and y.
-    Returns:
-        cropbox: the resolution in x and y of the page.
+@dataclass
+class BoundingBox:
+    """A rectangular region of a PDF page defined by its coordinates."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    def contains(self, x: float, y: float) -> bool:
+        """Tests if a given x and y value is contained within the 
+        defined bounding box."""
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+@dataclass
+class ColumnBoundary:
     """
+    Defines the x-range for a single column.
     
-    cropbox = {}
-    cropbox['x'] = page.cropbox[2] / page_size[0]
-    cropbox['y'] = page.cropbox[3] / page_size[1]
-
-    if check == True and cropbox['x'] != cropbox['y']:
-        raise ValueError
-    
-    return cropbox
-
-def get_table(
-        statement_path: str, 
-        bbox: tuple[int, int, int ,int], 
-        col_bounds: tuple[int, ...],
-        include_headers=False,
-        include_last_row=True) -> list:
-    
-    """Returns a table in list format from a bank statement in PDF format where 
-    each list element is a table row representing one transaction.
-    
-    Arguments:
-        statement_path: the filepath of the statement file.
-        bbox: the bounding box of the table to be extracted. Order of tuple is
-            top left to bottom right.
-        col_bounds: the boundaries of the individual columns of the table.
-        include_headers: whether to include the first line (usually headers) of
-            the table.
-        include_last_row: whether to include the last row of the table.
-    Returns:
-        table: a list of lists
+    Args:
+        min: x0 (left side) of the column
+        max: [optional] x1 (right side) of the column
     """
-    
-    _end_flag = False
+    min: float = 0.0
+    max: float = float("inf")
 
-    with pymupdf.open(statement_path) as doc:
-        for page in doc:
-            if _end_flag == True:
-                break
+    def contains(self, x: float) -> bool:
+        """Tests if a given x value falls within the column boundaries."""
+        return self.min <= x < self.max
 
-            words = page.get_text("words", sort=True, clip=bbox)
-            # print(words)
+@dataclass
+class TableLayout:
+    """
+    Describes the spatial layout of a pdf's transaction table.
 
-            cropbox = get_resolution([8.5,11], page)
-            
-            last_word = words[0]
-            output = last_word[4]
-            table = []
-            row = []
-            x_bound = [last_word[0], 0]
-            
-            _word_threshold = 2 # x threshold for joining words with no space
-            _space_threshold = 4 # x threshold for joining words with a space
-            col_counter = 1
+    Args:
+        columns: dict mapping column name -> ColumnBoundary
+        y_min: y0 (top) of the table header row (transactions start)
+        y_max: y0 (bottom) where table content ends (footer starts)
+        y_tolerance: how many points of y-variation still counts as the same row;
+            default is 3.0
+        skip_descriptions: row descriptions to exclude from output entirely
+    """
+    columns: dict[str, ColumnBoundary]
+    y_min: float
+    y_max: float
+    y_tolerance: float = 3.0
+    skip_descriptions: tuple[str, ...] = ("DESCRIPTION",)
+    statement_period_bbox: Optional[BoundingBox] = None  # if None, scan full page
 
-            for word in words[1:]:
-                line = last_word[1] # get the y location of the last word
+    def classify_column(self, x: float) -> str:
+        """Return the column name for a given x coordinate, or 'unknown'."""
+        for name, boundary in self.columns.items():
+            if boundary.contains(x):
+                return name
+        return "unknown"
 
-                if line != word[1]:
-                    if _end_flag == True:
-                        break
 
-                    x_bound[1] = last_word[2] # assigned right-most x_bound
-                    while x_bound[1] > col_bounds[col_counter]:
-                        row.append("")
-                        col_counter += 1
-                    # output += str(x_bound)
-                    if col_counter == 4:
-                        output += " " + os.path.splitext(statement_path)[0][-4:]
-                    row.append(output)
-                    x_bound[0] = word[0] # assign left-most x-bound
-                    table.append(row)
+### Document Specific Table Layouts ###
 
-                    # reset variables
-                    col_counter = 1
-                    row = []
-                    output = ""
+TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
+    columns = {
+        "description": ColumnBoundary(min=0,     max=209),
+        "withdrawal":  ColumnBoundary(min=209,   max=320),
+        "deposit":     ColumnBoundary(min=320,   max=395),
+        "date":        ColumnBoundary(min=395,   max=460),
+        "balance":     ColumnBoundary(min=460),
+    },
+    y_min = 302,
+    y_max = 590,
+    skip_descriptions = ("DESCRIPTION",),
+    statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
+)
 
-                if abs(last_word[2] - word[0]) <= _word_threshold or output == "":                    
-                    output += word[4]
-                # elif abs(last_word[2] - word[0]) <= _space_threshold:
-                elif word[2] < col_bounds[col_counter]:
-                    output += " " + word[4]
-                else:
-                    x_bound[1] = last_word[2] # assigned right-most x_bound
+# Future layouts can be added here:
+# TD_CHEQUING_LAYOUT = TableLayout(...)
+# RBC_SAVINGS_LAYOUT = TableLayout(...)
+# CIBC_MASTERCARD_LAYOUT   = TableLayout(...)
 
-                    if col_counter == 1 and x_bound[0] > col_bounds[col_counter]:
-                        _end_flag = True
 
-                    while x_bound[1] > col_bounds[col_counter]:
-                        row.append("")
-                        col_counter += 1
-                    # output += str(x_bound)
-                    if col_counter == 4:
-                        output += " " + os.path.splitext(statement_path)[0][-4:]
-                    row.append(output)
-                    col_counter += 1
-                    x_bound[0] = word[0] # assign left-most x-bound
-                    output = word[4]
+### Data Classes ###
 
-                last_word = word
+@dataclass
+class WordToken:
+    """
+    Data construct to contain words and their bounding boxes extracted 
+    from the PDF.
+    """
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    text: str
+    layout: TableLayout
 
-            x_bound[1] = word[2]
-            # output += str(x_bound)
-            row.append(output)
+    @property
+    def col(self) -> str:
+        """Compares the x0 position of the word to the layout table columns."""
+        return self.layout.classify_column(self.x0)
 
-            table.append(row)
+@dataclass
+class StatementPeriod:
+    """
+    Represents the date range of a statement.
+    Handles statements that span two calendar years (e.g. DEC-JAN).
+    """
+    start_month: int
+    start_year: int
+    end_month: int
+    end_year: int
 
-            # print(table)
+    def resolve_year(self, month: int) -> int:
+        """
+        Given a transaction month, return the correct year.
 
-        # table = page.find_tables(clip=bbox, strategy='lines')
-        # print(table[0].to_pandas())
-    if include_headers:
-        if include_last_row:
-            return(table)
+        If the statement spans two years, months from the start month
+        onward belong to start_year, and months up to the end month
+        belong to end_year.
+        """
+        if self.start_year == self.end_year:
+            return self.start_year
+
+        # Statement spans two years (e.g. DEC/17 -> JAN/18)
+        # Months >= start_month are in the earlier year,
+        # months <= end_month are in the later year
+        if month >= self.start_month:
+            return self.start_year
         else:
-            return(table[:-1])
-    else:
-        if include_last_row:
-            return(table[1:])
-        else:
-            return(table[1:-1])
+            return self.end_year
 
-def make_dataframe(table: list, list_type='full') -> pd.DataFrame:
-    if list_type.lower() == 'full':
-        return pd.DataFrame(table, columns=["Description", "Withdrawals", "Deposits", "Date", "Balance"])
+MONTH_ABBR = {
+    "JAN": 1, "FEB": 2,  "MAR": 3,  "APR": 4,
+    "MAY": 5, "JUN": 6,  "JUL": 7,  "AUG": 8,
+    "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
 
 
-def _extract_words(input_file):
-    with pymupdf.open(input_file) as doc:
-        for i, page in enumerate(doc):
-            print(f"\n--- Page {i+1} ---")
-            print(page.get_text())
+### Helpers ###
 
-def _extract_words_to_csv(pdf_path, output_csv):
+def get_page_words(pdf_path: str) -> list[list[tuple]]:
     """
-    Extract all words from a PDF with their coordinates.
-    Columns: page, x0, y0, x1, y1, word
+    Open a PDF and return raw word tuples grouped by page.
+    Each word tuple is (x0, y0, x1, y1, text, block, line, word).
     """
-    rows = []
-
     with pymupdf.open(pdf_path) as doc:
-        for page_num, page in enumerate(doc):
-            words = page.get_text("words")
-            # Each word: (x0, y0, x1, y1, text, block_no, line_no, word_no)
-            for word in words:
-                x0, y0, x1, y1, text, block_no, line_no, word_no = word
-                rows.append({
-                    "page": page_num + 1,
-                    "x0": round(x0, 2),
-                    "y0": round(y0, 2),
-                    "x1": round(x1, 2),
-                    "y1": round(y1, 2),
-                    "text": text,
-                    "block": block_no,
-                    "line": line_no,
-                })
+        return [page.get_text("words") for page in doc]
+    
+def group_into_rows(
+    words: list[WordToken],
+    y_tolerance: float
+) -> list[list[WordToken]]:
+    if not words:
+        return []
 
-    with open(output_csv, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["page","x0","y0","x1","y1","text","block","line"])
+    sorted_words = sorted(words, key=lambda w: (round(w.y0 / y_tolerance), w.x0))
+    rows = []
+    current_row = [sorted_words[0]]
+    current_y = sorted_words[0].y0
+
+    for word in sorted_words[1:]:
+        if abs(word.y0 - current_y) <= y_tolerance:
+            current_row.append(word)
+        else:
+            rows.append(current_row)
+            current_row = [word]
+            current_y = word.y0
+
+    rows.append(current_row)
+    return rows
+
+
+### PDF Parser ###
+
+def extract_statement_period(
+    page_words: list[list[tuple]],
+    bbox: Optional[BoundingBox] = None,
+) -> Optional[StatementPeriod]:
+    """
+    Scan the extracted words for a date range of the form 'DEC 29/17 - JAN 31/18'.
+    If bbox is provided, only words within that region are considered.
+    Falls back to full-page scanning if bbox is None.
+    
+    Returns None if no date range is found.
+    """
+    for words_on_page in page_words:
+        # Filter to bounding box if provided
+        if bbox is not None:
+            words = [
+                w[4] for w in words_on_page
+                if bbox.contains(w[0], w[1])
+            ]
+        else:
+            words = [w[4] for w in words_on_page]
+
+        for i, word in enumerate(words):
+            # Look for a month token followed by DD/YY
+            if word in MONTH_ABBR and i + 1 < len(words):
+                next_word = words[i + 1]
+                if re.match(r"\d{2}/\d{2}", next_word):
+                    month      = MONTH_ABBR[word]
+                    year_short = next_word.split("/")[1]
+                    year       = int("20" + year_short)
+
+                    # Check if there's a second date range after a '-'
+                    if (i + 4 < len(words)
+                            and words[i + 2] == "-"
+                            and words[i + 3] in MONTH_ABBR
+                            and re.match(r"\d{2}/\d{2}", words[i + 4])):
+
+                        end_month      = MONTH_ABBR[words[i + 3]]
+                        end_year_short = words[i + 4].split("/")[1]
+                        end_year       = int("20" + end_year_short)
+
+                        return StatementPeriod(
+                            start_month = month,
+                            start_year = year,
+                            end_month = end_month,
+                            end_year = end_year,
+                        )
+
+    return None
+
+def extract_transactions_from_pdf(
+    pdf_path: str,
+    layout: TableLayout,
+    date_col: str = "date",
+    desc_col: str = "description"
+) -> tuple[list[dict], Optional[StatementPeriod]]:
+    """
+    Extract transactions from a PDF statement using the provided layout.
+    Also returns a StatementPeriod for year resolution during import.
+
+    Args:
+        pdf_path : path to the PDF file
+        layout : TableLayout describing column boundaries and y-range
+        date_col : name of the column containing dates
+        desc_col : name of the column containing descriptions
+    Returns:
+        rows : list of dicts with raw string values per column
+        period : StatementPeriod parsed from the statement header, or None
+    """
+    
+    page_words = get_page_words(pdf_path)
+
+    period = extract_statement_period(
+        page_words,
+        bbox=layout.statement_period_bbox,
+    )
+    
+    all_rows = []
+    for words_on_page in page_words:
+            # Collect words from a single page at a time, filtered to table y-range
+        page_tokens = []
+        for w in words_on_page:
+            x0, y0, x1, y1, text, *_ = w
+            if layout.y_min <= y0 <= layout.y_max:
+                page_tokens.append(WordToken(x0, y0, x1, y1, text, layout))
+
+            # Group into rows per-page so y-coords don't bleed across pages
+        all_rows.extend(group_into_rows(page_tokens, layout.y_tolerance))
+
+    rows_out = []
+    for row in all_rows:
+        bucketed = {}
+        for col_name in layout.columns:
+            words_in_col = [w.text for w in row if w.col == col_name]
+            bucketed[col_name] = " ".join(words_in_col).strip()
+
+        description = bucketed.get(desc_col, "")
+        date_raw    = bucketed.get(date_col, "")
+
+        if not date_raw or description in layout.skip_descriptions:
+            continue
+
+        rows_out.append(bucketed)
+
+    return rows_out, period
+
+
+### CSV Export ###
+
+def transactions_to_csv(rows: list[dict], output_path: str):
+    if not rows:
+        print("No rows found.")
+        return
+    with open(output_path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
+    print(f"Wrote {len(rows)} transactions to {output_path}")
 
+
+### Standalone Diagnostics ###
 
 if __name__ == "__main__":
     from settings import STATEMENT_PATH, STATEMENT_NAME
+    pdf = file_input = STATEMENT_PATH + STATEMENT_NAME
+    out = "transactions.csv"
 
-    file_input = STATEMENT_PATH + STATEMENT_NAME
-
-    _extract_words_to_csv(file_input, "words.csv")
-
-    
-
-    # ### TD Checking Account ###
-    # bbox = [20, 280, 580, 612]
-    # # bbox = [20, 280, 580, 500] # top to bottom
-    # table_x_bounds = [60, 204, 312, 408, 450, 548] # left to right
-
-    # print(make_dataframe(get_table(STATEMENT_PATH, bbox["TD Savings <2020"], table_x_bounds)))
-
-    # df_list = []
-    # for statement in os.listdir(STATEMENT_FOLDER):
-    #     print(STATEMENT_FOLDER + statement)
-
-    #     statement_date = strptime(os.path.splitext(statement)[0][-11:], "%b_%d_%Y")
-    #     print(statement_date.tm_mon)
-
-    #     if statement_date.tm_year <= 2020 or (statement_date.tm_year == 2020 and statement_date.tm_mon >= 12):
-    #         statement_bbox = bbox["TD Savings <2020"]
-    #     else:
-    #         statement_bbox = bbox["TD Savings >2020"]
-        
-    #     df = get_table(STATEMENT_FOLDER + statement, statement_bbox, table_x_bounds)
-    #     # print(df[:-1])
-    #     for row in df:
-    #         df_list.append(row)
+    import sys
+    pdf    = sys.argv[1] if len(sys.argv) > 1 else "statement.pdf"
+    out    = sys.argv[2] if len(sys.argv) > 2 else "transactions.csv"
+    rows, period = extract_transactions_from_pdf(pdf, TD_SAVINGS_LAYOUT_PRE2020)
+    if period:
+        print(f"Statement period: {period.start_month}/{period.start_year}"
+              f" - {period.end_month}/{period.end_year}")
+    else:
+        print("Warning: could not determine statement period.")
+    transactions_to_csv(rows, out)
