@@ -57,6 +57,9 @@ class TableLayout:
         y_tolerance: how many points of y-variation still counts as the same row;
             default is 3.0
         skip_descriptions: row descriptions to exclude from output entirely
+        statement_period_bbox: bounding box encompassing the statement period
+        identifier_bbox: bounding box encompassing the document indentifier
+        identifier_text: text to test identification against
     """
     columns: dict[str, ColumnBoundary]
     y_min: float
@@ -64,6 +67,8 @@ class TableLayout:
     y_tolerance: float = 3.0
     skip_descriptions: tuple[str, ...] = ("DESCRIPTION",)
     statement_period_bbox: Optional[BoundingBox] = None  # if None, scan full page
+    identifier_bbox: Optional[BoundingBox] = None
+    identifier_text: Optional[str] = None
 
     def classify_column(self, x: float) -> str:
         """Return the column name for a given x coordinate, or 'unknown'."""
@@ -87,6 +92,8 @@ TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
     y_max = 590,
     skip_descriptions = ("DESCRIPTION",),
     statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
+    identifier_bbox=BoundingBox(x0=265, y0=260, x1=345, y1=280),
+    identifier_text="EVRY DAY SAV",
 )
 
 # Future layouts can be added here:
@@ -238,7 +245,7 @@ def extract_statement_period(
     return None
 
 def extract_transactions_from_pdf(
-    pdf_path: str,
+    page_words: list[list[tuple]],
     layout: TableLayout,
     date_col: str = "date",
     desc_col: str = "description"
@@ -248,7 +255,7 @@ def extract_transactions_from_pdf(
     Also returns a StatementPeriod for year resolution during import.
 
     Args:
-        pdf_path : path to the PDF file
+        page_words : list tuple structure containing words from a pdf, by page
         layout : TableLayout describing column boundaries and y-range
         date_col : name of the column containing dates
         desc_col : name of the column containing descriptions
@@ -257,7 +264,7 @@ def extract_transactions_from_pdf(
         period : StatementPeriod parsed from the statement header, or None
     """
     
-    page_words = get_page_words(pdf_path)
+    # page_words = get_page_words(pdf_path)
 
     period = extract_statement_period(
         page_words,

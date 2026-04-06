@@ -1,18 +1,11 @@
-from beancount.core import data
+#!/usr/bin/env python3
 import beangulp
-from beangulp.importers import csv
-from beangulp.testing import main
+from importers.td import TDSavingsImporter
 
-class TDcheckingImporter(beangulp.Importer):
-    def __init__(self, account):
-        super().__init__()
-        self.account = account
+CONFIG = [
+    TDSavingsImporter("Assets:TD:Savings"),
+]
 
-    def identify(self, filepath):
-        return super().identify(filepath)
-
-
-
-if __name__ == '__main__':
-    importer  = TDcheckingImporter("Assets:TD:Czeching")
-    main(importer)
+if __name__ == "__main__":
+    ingest = beangulp.Ingest(CONFIG)
+    ingest()
