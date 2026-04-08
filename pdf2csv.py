@@ -10,7 +10,7 @@ psd2csv.py converts bank statements in PDF format to a usable csv table
 import pymupdf
 import csv
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 
@@ -18,7 +18,8 @@ from typing import Optional
 
 @dataclass
 class BoundingBox:
-    """A rectangular region of a PDF page defined by its coordinates."""
+    """A rectangular region of a PDF page defined by its coordinates
+    (x0, y0, x1, y1)."""
     x0: float
     y0: float
     x1: float
@@ -78,36 +79,12 @@ class TableLayout:
         return "unknown"
 
 
-### Document Specific Table Layouts ###
-
-TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
-    columns = {
-        "description": ColumnBoundary(min=0,     max=209),
-        "withdrawal":  ColumnBoundary(min=209,   max=320),
-        "deposit":     ColumnBoundary(min=320,   max=395),
-        "date":        ColumnBoundary(min=395,   max=460),
-        "balance":     ColumnBoundary(min=460),
-    },
-    y_min = 302,
-    y_max = 590,
-    skip_descriptions = ("DESCRIPTION",),
-    statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
-    identifier_bbox=BoundingBox(x0=265, y0=260, x1=345, y1=280),
-    identifier_text="EVRY DAY SAV",
-)
-
-# Future layouts can be added here:
-# TD_CHEQUING_LAYOUT = TableLayout(...)
-# RBC_SAVINGS_LAYOUT = TableLayout(...)
-# CIBC_MASTERCARD_LAYOUT   = TableLayout(...)
-
-
 ### Data Classes ###
 
 @dataclass
 class WordToken:
     """
-    Data construct to contain words and their bounding boxes extracted 
+    Data construct to contain a word and their bounding box extracted 
     from the PDF.
     """
     x0: float
@@ -173,6 +150,10 @@ def group_into_rows(
     words: list[WordToken],
     y_tolerance: float
 ) -> list[list[WordToken]]:
+    """
+    Groups words from a PDF imported word list into the rows within a specific
+    tolerance.
+    """
     if not words:
         return []
 
@@ -304,6 +285,7 @@ def extract_transactions_from_pdf(
 ### CSV Export ###
 
 def transactions_to_csv(rows: list[dict], output_path: str):
+    """Writes a list of rows, as organized by group_into_rows() to csv."""
     if not rows:
         print("No rows found.")
         return
@@ -313,21 +295,53 @@ def transactions_to_csv(rows: list[dict], output_path: str):
         writer.writerows(rows)
     print(f"Wrote {len(rows)} transactions to {output_path}")
 
+def extract_words_to_csv(
+    words: list[list[tuple]],
+    output_csv: str = "words.csv",
+):
+    """
+    Extract all words from a PDF with their coordinates.
+    Columns: page, x0, y0, x1, y1, word
+    """
+    rows = []
+
+    for page_num, page in enumerate(words):
+        for word in page:
+            x0, y0, x1, y1, text, block_no, line_no, word_no = word
+            rows.append({
+                "page": page_num + 1,
+                "x0": round(x0, 2),
+                "y0": round(y0, 2),
+                "x1": round(x1, 2),
+                "y1": round(y1, 2),
+                "text": text,
+                "block": block_no,
+                "line": line_no,
+            })
+
+    with open(output_csv, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["page","x0","y0","x1","y1","text","block","line"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"Wrote {len(rows)} words to {output_csv}")
+
 
 ### Standalone Diagnostics ###
 
 if __name__ == "__main__":
     from settings import STATEMENT_PATH, STATEMENT_NAME
     pdf = file_input = STATEMENT_PATH + STATEMENT_NAME
-    out = "transactions.csv"
 
     import sys
-    pdf    = sys.argv[1] if len(sys.argv) > 1 else "statement.pdf"
+    from importers.td import TD_SAVINGS_LAYOUT_PRE2020
+    pdf    = sys.argv[1] if len(sys.argv) > 1 else pdf
     out    = sys.argv[2] if len(sys.argv) > 2 else "transactions.csv"
-    rows, period = extract_transactions_from_pdf(pdf, TD_SAVINGS_LAYOUT_PRE2020)
+    rows, period = extract_transactions_from_pdf(get_page_words(pdf), TD_SAVINGS_LAYOUT_PRE2020)
     if period:
         print(f"Statement period: {period.start_month}/{period.start_year}"
               f" - {period.end_month}/{period.end_year}")
     else:
         print("Warning: could not determine statement period.")
+    extract_words_to_csv(get_page_words(pdf))
     transactions_to_csv(rows, out)
