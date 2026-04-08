@@ -3,12 +3,45 @@ from beangulp import mimetypes
 from beancount.core import data, amount, flags
 from beancount.core.number import D
 from datetime import datetime
-from pdf2csv import TableLayout, get_page_words, extract_transactions_from_pdf, TD_SAVINGS_LAYOUT_PRE2020
-# from .. import pdf2csv as p2c
+from pdf2csv import (TableLayout, ColumnBoundary, BoundingBox, 
+    get_page_words, extract_transactions_from_pdf)
+
+
+TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
+    columns = {
+        "description": ColumnBoundary(min=0,     max=209),
+        "withdrawal":  ColumnBoundary(min=209,   max=320),
+        "deposit":     ColumnBoundary(min=320,   max=395),
+        "date":        ColumnBoundary(min=395,   max=460),
+        "balance":     ColumnBoundary(min=460),
+    },
+    y_min = 302,
+    y_max = 590,
+    skip_descriptions = ("DESCRIPTION",),
+    statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
+    identifier_bbox=BoundingBox(x0=265, y0=260, x1=345, y1=280),
+    identifier_text="EVRY DAY SAV",
+)
+
+TD_SAVINGS_LAYOUT_POST2020 = TableLayout(
+    columns = {
+        "description": ColumnBoundary(min=0,     max=207),
+        "withdrawal":  ColumnBoundary(min=207,   max=310),
+        "deposit":     ColumnBoundary(min=310,   max=410),
+        "date":        ColumnBoundary(min=410,   max=452),
+        "balance":     ColumnBoundary(min=452),
+    },
+    y_min = 297,
+    y_max = 592,
+    skip_descriptions = ("DESCRIPTION",),
+    statement_period_bbox=BoundingBox(x0=412, y0=238, x1=548, y1=255),
+    identifier_bbox=BoundingBox(x0=255, y0=240, x1=380, y1=275),
+    identifier_text="EPREM SAV",
+)
 
 
 class TDSavingsImporter(beangulp.Importer):
-    """Importer for TD Everyday Savings PDF statements."""
+    """Importer for TD Savings PDF statements."""
 
     def __init__(
         self, 
