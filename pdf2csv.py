@@ -61,6 +61,7 @@ class TableLayout:
         statement_period_bbox: bounding box encompassing the statement period
         identifier_bbox: bounding box encompassing the document indentifier
         identifier_text: text to test identification against
+        fragmented_text: boolean for if text is returned fragmented from pymupdf
     """
     columns: dict[str, ColumnBoundary]
     y_min: float
@@ -70,6 +71,7 @@ class TableLayout:
     statement_period_bbox: Optional[BoundingBox] = None  # if None, scan full page
     identifier_bbox: Optional[BoundingBox] = None
     identifier_text: Optional[str] = None
+    fragmented_text: bool = False
 
     def classify_column(self, x: float) -> str:
         """Return the column name for a given x coordinate, or 'unknown'."""
@@ -145,7 +147,41 @@ def get_page_words(pdf_path: str) -> list[list[tuple]]:
     """
     with pymupdf.open(pdf_path) as doc:
         return [page.get_text("words") for page in doc]
-    
+
+def join_fragments(
+    words: list[tuple],
+    gap_threshold: float = 3.0,
+) -> list[str]:
+    """
+    Rejoin character fragments into whole words based on horizontal proximity.
+    Fragments within gap_threshold of each other are considered the same token.
+
+    Args:
+        words: list of raw word tuples (x0, y0, x1, y1, text, ...)
+        gap_threshold: maximum horizontal gap between fragments of the same word
+    Returns:
+        list of reassembled token strings
+    """
+    if not words:
+        return []
+
+    sorted_words = sorted(words, key=lambda w: w[0])
+    tokens = []
+    current_token = sorted_words[0][4]
+    current_x1 = sorted_words[0][2]
+
+    for w in sorted_words[1:]:
+        x0, _, x1, _, text, *_ = w
+        if x0 - current_x1 <= gap_threshold:
+            current_token += text
+        else:
+            tokens.append(current_token)
+            current_token = text
+        current_x1 = x1
+
+    tokens.append(current_token)
+    return tokens
+
 def group_into_rows(
     words: list[WordToken],
     y_tolerance: float
@@ -190,10 +226,11 @@ def extract_statement_period(
     for words_on_page in page_words:
         # Filter to bounding box if provided
         if bbox is not None:
-            words = [
-                w[4] for w in words_on_page
+            region_words = [
+                w for w in words_on_page
                 if bbox.contains(w[0], w[1])
             ]
+            words = join_fragments(region_words)
         else:
             words = [w[4] for w in words_on_page]
 
@@ -269,7 +306,13 @@ def extract_transactions_from_pdf(
         bucketed = {}
         for col_name in layout.columns:
             words_in_col = [w.text for w in row if w.col == col_name]
-            bucketed[col_name] = " ".join(words_in_col).strip()
+
+            if layout.fragmented_text:
+                # Convert WordTokens back to tuples for join_fragments
+                raw_tuples = [(w.x0, w.y0, w.x1, w.y1, w.text) for w in words_in_col]
+                bucketed[col_name] = " ".join(join_fragments(raw_tuples))
+            else:
+                bucketed[col_name] = " ".join(w.text for w in words_in_col).strip()
 
         description = bucketed.get(desc_col, "")
         date_raw    = bucketed.get(date_col, "")
@@ -333,6 +376,9 @@ if __name__ == "__main__":
     from settings import STATEMENT_PATH, STATEMENT_NAME
     pdf = file_input = STATEMENT_PATH + STATEMENT_NAME
 
+    extract_words_to_csv(get_page_words(pdf))
+    exit()
+
     import sys
     from importers.td import TD_SAVINGS_LAYOUT_PRE2020
     pdf    = sys.argv[1] if len(sys.argv) > 1 else pdf
@@ -343,5 +389,4 @@ if __name__ == "__main__":
               f" - {period.end_month}/{period.end_year}")
     else:
         print("Warning: could not determine statement period.")
-    extract_words_to_csv(get_page_words(pdf))
     transactions_to_csv(rows, out)
