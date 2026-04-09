@@ -377,7 +377,7 @@ if __name__ == "__main__":
     pdf = file_input = STATEMENT_PATH + STATEMENT_NAME
 
     extract_words_to_csv(get_page_words(pdf))
-    exit()
+    # exit()
 
     import sys
     from importers.td import TD_SAVINGS_LAYOUT_PRE2020
