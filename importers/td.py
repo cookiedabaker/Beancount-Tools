@@ -2,9 +2,11 @@ import beangulp
 from beangulp import mimetypes
 from beancount.core import data, amount, flags
 from beancount.core.number import D
-from datetime import datetime
-from pdf2csv import (TableLayout, ColumnBoundary, BoundingBox, 
-    get_page_words, extract_transactions_from_pdf)
+from datetime import datetime, date
+from typing import Optional
+
+from pdf2csv import TableLayout, ColumnBoundary, BoundingBox
+from pdf2csv import get_page_words, extract_statement_period, extract_transactions_from_pdf
 
 
 TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
@@ -37,21 +39,22 @@ TD_SAVINGS_LAYOUT_POST2020 = TableLayout(
     statement_period_bbox=BoundingBox(x0=412, y0=238, x1=548, y1=255),
     identifier_bbox=BoundingBox(x0=255, y0=240, x1=380, y1=275),
     identifier_text="EPREM SAV",
+    fragmented_text=True
 )
 
 
 class TDSavingsImporter(beangulp.Importer):
     """Importer for TD Savings PDF statements."""
 
+    NEW_FORMAT_DATE = date(2020, 11, 30) # Date where new format of file starts
+
     def __init__(
         self, 
         account_name: str, 
-        table_layout: TableLayout = TD_SAVINGS_LAYOUT_PRE2020, 
         currency: str = "CAD"
     ):
         self.account_name = account_name
         self.currency = currency
-        self.layout = table_layout
 
     def _get_page_words(self, filepath: str) -> tuple:
         """
@@ -62,6 +65,50 @@ class TDSavingsImporter(beangulp.Importer):
             self._page_words_cache = (filepath, get_page_words(filepath))
         return self._page_words_cache[1]
     
+    def _get_layout(self, filepath: str) -> Optional[TableLayout]:
+        """
+        Determine the correct layout based on the identifier text and
+        statement period found in the PDF.
+        """
+        page_words = self._get_page_words(filepath)
+
+        # Check for old account name identifier
+        old_bbox = TD_SAVINGS_LAYOUT_PRE2020.identifier_bbox
+        old_region = " ".join(
+            w[4] for w in page_words[0]
+            if old_bbox.contains(w[0], w[1])
+        )
+        if TD_SAVINGS_LAYOUT_PRE2020.identifier_text in old_region:
+            return TD_SAVINGS_LAYOUT_PRE2020
+
+        # Check for new account name identifier
+        new_bbox = TD_SAVINGS_LAYOUT_POST2020.identifier_bbox
+        new_region = " ".join(
+            w[4] for w in page_words[0]
+            if new_bbox.contains(w[0], w[1])
+        )
+        if TD_SAVINGS_LAYOUT_POST2020.identifier_text in new_region:
+            # Try the pre-2020 period bbox first (transitional statement)
+            period = extract_statement_period(
+                page_words,
+                bbox=TD_SAVINGS_LAYOUT_PRE2020.statement_period_bbox,
+            )
+            # If not found, try the post-2020 period bbox
+            if period is None:
+                period = extract_statement_period(
+                    page_words,
+                    bbox=TD_SAVINGS_LAYOUT_POST2020.statement_period_bbox,
+                )
+            if period is None:
+                return None
+            end_date = date(period.end_year, period.end_month, 1)
+            if end_date >= self.NEW_FORMAT_DATE:
+                return TD_SAVINGS_LAYOUT_POST2020
+            else:
+                return TD_SAVINGS_LAYOUT_PRE2020
+
+        return None
+
     def _parse_amount(self, raw: str):
         """Convert a string like '4,250.18' to a Decimal."""
         return D(raw.replace(",", ""))
@@ -73,37 +120,20 @@ class TDSavingsImporter(beangulp.Importer):
         except ValueError:
             return None
 
-    def identify(self, filepath):
+    def identify(self, filepath: str):
         """Return True if this looks like a TD savings statement."""
 
         print(f"Identify called with: {filepath}")
 
-        if not self.layout.identifier_bbox or not self.layout.identifier_text:
-            return False
-
-        mimetype, encoding = mimetypes.guess_type(filepath)
-        if mimetype == "application/pdf":
-            if not filepath.lower().endswith(".pdf"):
-                print("rejected: extension")
-                return False
-            try:
-                page_words = self._get_page_words(filepath)
-                region_text = " ".join(
-                    w[4] for w in page_words[0]
-                    if self.layout.identifier_bbox.contains(w[0], w[1])
-                )
-                return self.layout.identifier_text in region_text
-            except Exception:
-                return False
-            
-        elif mimetype == "text/csv":
-            if not filepath.lower().endswith(".csv"):
-                return False
-            return False
-        
-        else:
+        mimetype, _ = mimetypes.guess_type(filepath)
+        if mimetype != "application/pdf":
             print("rejected: mimetype")
             return False
+        if not filepath.lower().endswith(".pdf"):
+            print("rejected: extension")
+            return False
+
+        return self._get_layout(filepath) is not None
 
     def filename(self, filepath):
         """Suggest a canonical filename for archiving."""
@@ -113,11 +143,15 @@ class TDSavingsImporter(beangulp.Importer):
         """Return the account associated with this importer."""
         return self.account_name
     
-    def extract(self, filepath, existing):
+    def extract(self, filepath: str, existing):
         """Extract transactions from the PDF."""
 
+        layout = self._get_layout(filepath)
+        if layout is None:
+            return []
+
         page_words = self._get_page_words(filepath)
-        rows, period = extract_transactions_from_pdf(page_words, self.layout)
+        rows, period = extract_transactions_from_pdf(page_words, layout)
 
         if not period:
             raise ValueError(f"Could not determine statement period from {filepath}")
