@@ -111,6 +111,7 @@ class StatementPeriod:
     start_year: int
     end_month: int
     end_year: int
+    end_day: int
 
     def resolve_year(self, month: int) -> int:
         """
@@ -150,7 +151,7 @@ def get_page_words(pdf_path: str) -> list[list[tuple]]:
 
 def join_fragments(
     words: list[tuple],
-    gap_threshold: float = 3.0,
+    gap_threshold: float = 1.0,
 ) -> list[str]:
     """
     Rejoin character fragments into whole words based on horizontal proximity.
@@ -223,43 +224,22 @@ def extract_statement_period(
     
     Returns None if no date range is found.
     """
+    date_re = r"([A-Z]{3})(\d{1,2})/(\d{2})"
     for words_on_page in page_words:
-        # Filter to bounding box if provided
-        if bbox is not None:
-            region_words = [
-                w for w in words_on_page
-                if bbox.contains(w[0], w[1])
-            ]
-            words = join_fragments(region_words)
-        else:
-            words = [w[4] for w in words_on_page]
+        words = [w for w in words_on_page
+                 if bbox is None or bbox.contains(w[0], w[1])]
+        words.sort(key=lambda w: (round(w[1]), w[0]))
+        text = "".join(w[4] for w in words)
 
-        for i, word in enumerate(words):
-            # Look for a month token followed by DD/YY
-            if word in MONTH_ABBR and i + 1 < len(words):
-                next_word = words[i + 1]
-                if re.match(r"\d{2}/\d{2}", next_word):
-                    month      = MONTH_ABBR[word]
-                    year_short = next_word.split("/")[1]
-                    year       = int("20" + year_short)
-
-                    # Check if there's a second date range after a '-'
-                    if (i + 4 < len(words)
-                            and words[i + 2] == "-"
-                            and words[i + 3] in MONTH_ABBR
-                            and re.match(r"\d{2}/\d{2}", words[i + 4])):
-
-                        end_month      = MONTH_ABBR[words[i + 3]]
-                        end_year_short = words[i + 4].split("/")[1]
-                        end_year       = int("20" + end_year_short)
-
-                        return StatementPeriod(
-                            start_month = month,
-                            start_year = year,
-                            end_month = end_month,
-                            end_year = end_year,
-                        )
-
+        match = re.search(date_re + "-" + date_re, text)
+        if match:
+            m1, _, y1, m2, d2, y2 = match.groups()
+            if m1 in MONTH_ABBR and m2 in MONTH_ABBR:
+                return StatementPeriod(
+                    start_month=MONTH_ABBR[m1], start_year=2000 + int(y1),
+                    end_month=MONTH_ABBR[m2], end_year=2000 + int(y2),
+                    end_day=int(d2),
+                )
     return None
 
 def extract_transactions_from_pdf(
@@ -305,7 +285,7 @@ def extract_transactions_from_pdf(
     for row in all_rows:
         bucketed = {}
         for col_name in layout.columns:
-            words_in_col = [w.text for w in row if w.col == col_name]
+            words_in_col = [w for w in row if w.col == col_name]
 
             if layout.fragmented_text:
                 # Convert WordTokens back to tuples for join_fragments

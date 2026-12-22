@@ -2,7 +2,7 @@ import beangulp
 from beangulp import mimetypes
 from beancount.core import data, amount, flags
 from beancount.core.number import D
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Optional
 
 from pdf2csv import TableLayout, ColumnBoundary, BoundingBox
@@ -42,6 +42,8 @@ TD_SAVINGS_LAYOUT_POST2020 = TableLayout(
     fragmented_text=True
 )
 
+OPENING_LABELS = ("BALANCE FORWARD", "STARTING BALANCE")
+
 
 class TDSavingsImporter(beangulp.Importer):
     """Importer for TD Savings PDF statements."""
@@ -64,6 +66,15 @@ class TDSavingsImporter(beangulp.Importer):
         if not hasattr(self, '_page_words_cache') or self._page_words_cache[0] != filepath:
             self._page_words_cache = (filepath, get_page_words(filepath))
         return self._page_words_cache[1]
+
+    def _has_identifier(self, words, layout) -> bool:
+        region = sorted(
+            (w for w in words if layout.identifier_bbox.contains(w[0], w[1])),
+            key=lambda w: (round(w[1]), w[0]),
+        )
+        text = "".join(w[4] for w in region)
+        return layout.identifier_text.replace(" ", "") in text
+
     
     def _get_layout(self, filepath: str) -> Optional[TableLayout]:
         """
@@ -73,21 +84,11 @@ class TDSavingsImporter(beangulp.Importer):
         page_words = self._get_page_words(filepath)
 
         # Check for old account name identifier
-        old_bbox = TD_SAVINGS_LAYOUT_PRE2020.identifier_bbox
-        old_region = " ".join(
-            w[4] for w in page_words[0]
-            if old_bbox.contains(w[0], w[1])
-        )
-        if TD_SAVINGS_LAYOUT_PRE2020.identifier_text in old_region:
+        if self._has_identifier(page_words[0], TD_SAVINGS_LAYOUT_PRE2020):
             return TD_SAVINGS_LAYOUT_PRE2020
 
         # Check for new account name identifier
-        new_bbox = TD_SAVINGS_LAYOUT_POST2020.identifier_bbox
-        new_region = " ".join(
-            w[4] for w in page_words[0]
-            if new_bbox.contains(w[0], w[1])
-        )
-        if TD_SAVINGS_LAYOUT_POST2020.identifier_text in new_region:
+        if self._has_identifier(page_words[0], TD_SAVINGS_LAYOUT_POST2020):
             # Try the pre-2020 period bbox first (transitional statement)
             period = extract_statement_period(
                 page_words,
@@ -157,6 +158,7 @@ class TDSavingsImporter(beangulp.Importer):
             raise ValueError(f"Could not determine statement period from {filepath}")
 
         entries = []
+        closing = None
 
         for row in rows:
             date_raw    = row.get("date", "")
@@ -181,13 +183,13 @@ class TDSavingsImporter(beangulp.Importer):
                 txn_amount = -self._parse_amount(with_raw)
             else:
                 # Balance assertion for BALANCE FORWARD row
-                if bal_raw and description == "BALANCE FORWARD":
+                if bal_raw and description in OPENING_LABELS:
                     balance = self._parse_amount(bal_raw)
                     meta = data.new_metadata(filepath, 0)
                     entries.append(
                         data.Balance(
                             meta=meta,
-                            date=date,
+                            date=date + timedelta(days=1),
                             account=self.account_name,
                             amount=amount.Amount(balance, self.currency),
                             tolerance=None,
@@ -196,6 +198,8 @@ class TDSavingsImporter(beangulp.Importer):
                     )
                 continue
 
+            if bal_raw:
+                closing = (date, self._parse_amount(bal_raw))
             meta = data.new_metadata(filepath, 0)
             txn = data.Transaction(
                 meta=meta,
@@ -226,5 +230,27 @@ class TDSavingsImporter(beangulp.Importer):
             )
             entries.append(txn)
 
+        if closing:
+            last_date, balance = closing
+            entries.append(data.Balance(
+                meta=data.new_metadata(filepath, 0),
+                date=last_date + timedelta(days=1),
+                account=self.account_name,
+                amount=amount.Amount(balance, self.currency),
+                tolerance=None,
+                diff_amount=None,
+            ))
+
         return entries
 
+    def date(self, filepath: str):
+        """Statement end date, used by beangulp when archiving."""
+        layout = self._get_layout(filepath)
+        if layout is None:
+            return None
+        period = extract_statement_period(
+            self._get_page_words(filepath), bbox=layout.statement_period_bbox
+        )
+        if period is None:
+            return None
+        return date(period.end_year, period.end_month, period.end_day)
