@@ -1,8 +1,10 @@
+# Beancount-specific files and folders
 settings.py
 Finance/
 imports/
 output.pdf
 words.csv
+*.beancount
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
