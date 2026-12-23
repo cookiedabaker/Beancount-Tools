@@ -1,15 +1,19 @@
-import beangulp
-from beangulp import mimetypes
-from beancount.core import data, amount, flags
-from beancount.core.number import D
+"""TD importers. TDImporterBase holds what every TD statement shares;
+TDBankImporter holds the chequing/savings table format."""
+import re
 from datetime import datetime, date, timedelta
 from typing import Optional
 
-from pdf2csv import TableLayout, ColumnBoundary, BoundingBox
+from beancount.core import data, amount, flags
+
+from importers.base import BaseImporter
+from pdf2csv import TableLayout, ColumnBoundary, BoundingBox, StatementPeriod
 from pdf2csv import get_page_words, extract_statement_period, extract_transactions_from_pdf
 
 
-TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
+OPENING_LABELS = ("BALANCE FORWARD", "STARTING BALANCE")
+
+TD_BANK_LAYOUT_PRE2020 = TableLayout(
     columns = {
         "description": ColumnBoundary(min=0,     max=209),
         "withdrawal":  ColumnBoundary(min=209,   max=320),
@@ -21,11 +25,9 @@ TD_SAVINGS_LAYOUT_PRE2020 = TableLayout(
     y_max = 590,
     skip_descriptions = ("DESCRIPTION",),
     statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
-    identifier_bbox=BoundingBox(x0=265, y0=260, x1=345, y1=280),
-    identifier_text="EVRY DAY SAV",
 )
 
-TD_SAVINGS_LAYOUT_POST2020 = TableLayout(
+TD_BANK_LAYOUT_POST2020 = TableLayout(
     columns = {
         "description": ColumnBoundary(min=0,     max=207),
         "withdrawal":  ColumnBoundary(min=207,   max=310),
@@ -37,116 +39,102 @@ TD_SAVINGS_LAYOUT_POST2020 = TableLayout(
     y_max = 592,
     skip_descriptions = ("DESCRIPTION",),
     statement_period_bbox=BoundingBox(x0=412, y0=238, x1=548, y1=255),
-    identifier_bbox=BoundingBox(x0=255, y0=240, x1=380, y1=275),
-    identifier_text="EPREM SAV",
     fragmented_text=True
 )
 
-OPENING_LABELS = ("BALANCE FORWARD", "STARTING BALANCE")
+# Older names, still used by the test scripts
+TD_SAVINGS_LAYOUT_PRE2020 = TD_BANK_LAYOUT_PRE2020
+TD_SAVINGS_LAYOUT_POST2020 = TD_BANK_LAYOUT_POST2020
 
 
-class TDSavingsImporter(beangulp.Importer):
-    """Importer for TD Savings PDF statements."""
+class TDImporterBase(BaseImporter):
+    """Shared by all TD statements. Makes no assumption about the table."""
 
-    NEW_FORMAT_DATE = date(2020, 11, 30) # Date where new format of file starts
+    ACCEPTED_MIMETYPES = ("application/pdf",)
+    # Header region holding the account number (excludes the transaction table)
+    ACCOUNT_NUMBER_BBOX = BoundingBox(x0=125, y0=255, x1=230, y1=285)
+    NAME = "td"
 
-    def __init__(
-        self, 
-        account_name: str, 
-        currency: str = "CAD"
-    ):
-        self.account_name = account_name
-        self.currency = currency
-
-    def _get_page_words(self, filepath: str) -> tuple:
+    def __init__(self, account_name: str, number: str = "", currency: str = "CAD"):
         """
-        Return page words and cache them. Only read file if cache does not
-        exist or filepath has changed.
+        Args:
+            account_name: Beancount account to post to
+            number: account number used to recognise statements; if empty,
+                identify() never matches
+            currency: currency of the account
         """
-        if not hasattr(self, '_page_words_cache') or self._page_words_cache[0] != filepath:
-            self._page_words_cache = (filepath, get_page_words(filepath))
-        return self._page_words_cache[1]
+        super().__init__(account_name, currency)
+        self.number = re.sub(r"\D", "", number)
+        self._cache = (None, None)
 
-    def _has_identifier(self, words, layout) -> bool:
+    def _get_page_words(self, filepath: str) -> list:
+        """
+        Return page words and cache them. Only read the file if the cache is
+        empty or the filepath has changed.
+        """
+        if self._cache[0] != filepath:
+            self._cache = (filepath, get_page_words(filepath))
+        return self._cache[1]
+
+    def _period(self, filepath: str) -> Optional[StatementPeriod]:
+        """
+        Return the statement period, or None if not found. Each statement
+        family must override this, since headers differ.
+        """
+        raise NotImplementedError
+
+    def identify(self, filepath: str) -> bool:
+        """Return True if this PDF's header holds this account's number."""
+        if not self.number or not self._check_mimetype(filepath):
+            return False
+        words = self._get_page_words(filepath)[0]
         region = sorted(
-            (w for w in words if layout.identifier_bbox.contains(w[0], w[1])),
+            (w for w in words if self.ACCOUNT_NUMBER_BBOX.contains(w[0], w[1])),
             key=lambda w: (round(w[1]), w[0]),
         )
-        text = "".join(w[4] for w in region)
-        return layout.identifier_text.replace(" ", "") in text
+        return self.number in re.sub(r"\D", "", "".join(w[4] for w in region))
 
-    
-    def _get_layout(self, filepath: str) -> Optional[TableLayout]:
-        """
-        Determine the correct layout based on the identifier text and
-        statement period found in the PDF.
-        """
-        page_words = self._get_page_words(filepath)
+    def filename(self, filepath: str) -> str:
+        """Suggest a canonical filename for archiving."""
+        return f"td_{self.NAME}.pdf"
 
-        # Check for old account name identifier
-        if self._has_identifier(page_words[0], TD_SAVINGS_LAYOUT_PRE2020):
-            return TD_SAVINGS_LAYOUT_PRE2020
+    # Keep last: this method name hides datetime.date for anything below it
+    def date(self, filepath: str):
+        """Statement end date, used by beangulp when archiving."""
+        period = self._period(filepath)
+        if period is None:
+            return None
+        return date(period.end_year, period.end_month, period.end_day)
 
-        # Check for new account name identifier
-        if self._has_identifier(page_words[0], TD_SAVINGS_LAYOUT_POST2020):
-            # Try the pre-2020 period bbox first (transitional statement)
-            period = extract_statement_period(
-                page_words,
-                bbox=TD_SAVINGS_LAYOUT_PRE2020.statement_period_bbox,
-            )
-            # If not found, try the post-2020 period bbox
-            if period is None:
-                period = extract_statement_period(
-                    page_words,
-                    bbox=TD_SAVINGS_LAYOUT_POST2020.statement_period_bbox,
-                )
-            if period is None:
-                return None
-            end_date = date(period.end_year, period.end_month, 1)
-            if end_date >= self.NEW_FORMAT_DATE:
-                return TD_SAVINGS_LAYOUT_POST2020
-            else:
-                return TD_SAVINGS_LAYOUT_PRE2020
 
+class TDBankImporter(TDImporterBase):
+    """Chequing and savings statements."""
+
+    NEW_FORMAT_DATE = date(2020, 11, 30)  # Date where the new format starts
+
+    def _period(self, filepath: str) -> Optional[StatementPeriod]:
+        """Try the pre-2020 header position, then the post-2020 one."""
+        words = self._get_page_words(filepath)
+        for layout in (TD_BANK_LAYOUT_PRE2020, TD_BANK_LAYOUT_POST2020):
+            period = extract_statement_period(words, bbox=layout.statement_period_bbox)
+            if period:
+                return period
         return None
 
-    def _parse_amount(self, raw: str):
-        """Convert a string like '4,250.18' to a Decimal."""
-        return D(raw.replace(",", ""))
-    
-    def _parse_date(self, raw: str, year: int):
-        """Convert 'JAN02' to a datetime.date."""
-        try:
-            return datetime.strptime(f"{raw}{year}", "%b%d%Y").date()
-        except ValueError:
+    def _get_layout(self, filepath: str) -> Optional[TableLayout]:
+        """Choose the table layout from the statement's end month."""
+        period = self._period(filepath)
+        if period is None:
             return None
+        if date(period.end_year, period.end_month, 1) >= self.NEW_FORMAT_DATE:
+            return TD_BANK_LAYOUT_POST2020
+        return TD_BANK_LAYOUT_PRE2020
 
-    def identify(self, filepath: str):
-        """Return True if this looks like a TD savings statement."""
-
-        print(f"Identify called with: {filepath}")
-
-        mimetype, _ = mimetypes.guess_type(filepath)
-        if mimetype != "application/pdf":
-            print("rejected: mimetype")
-            return False
-        if not filepath.lower().endswith(".pdf"):
-            print("rejected: extension")
-            return False
-
-        return self._get_layout(filepath) is not None
-
-    def filename(self, filepath):
-        """Suggest a canonical filename for archiving."""
-        return "td_savings.pdf"
-
-    def account(self, filepath):
-        """Return the account associated with this importer."""
-        return self.account_name
-    
     def extract(self, filepath: str, existing):
-        """Extract transactions from the PDF."""
-
+        """
+        Extract entries from the PDF: one transaction per row, plus balance
+        assertions for the opening and closing balances.
+        """
         layout = self._get_layout(filepath)
         if layout is None:
             return []
@@ -173,8 +161,8 @@ class TDSavingsImporter(beangulp.Importer):
                 continue
             
             year = period.resolve_year(month)
-            date = self._parse_date(date_raw, year)
-            if not date:
+            txn_date = self._parse_date(date_raw, year)
+            if not txn_date:
                 continue
 
             if dep_raw:
@@ -189,7 +177,7 @@ class TDSavingsImporter(beangulp.Importer):
                     entries.append(
                         data.Balance(
                             meta=meta,
-                            date=date + timedelta(days=1),
+                            date=txn_date + timedelta(days=1),
                             account=self.account_name,
                             amount=amount.Amount(balance, self.currency),
                             tolerance=None,
@@ -199,11 +187,12 @@ class TDSavingsImporter(beangulp.Importer):
                 continue
 
             if bal_raw:
-                closing = (date, self._parse_amount(bal_raw))
+                closing = (txn_date, self._parse_amount(bal_raw))
+
             meta = data.new_metadata(filepath, 0)
             txn = data.Transaction(
                 meta=meta,
-                date=date,
+                date=txn_date,
                 flag=flags.FLAG_OKAY,
                 payee=None,
                 narration=description,
@@ -232,25 +221,27 @@ class TDSavingsImporter(beangulp.Importer):
 
         if closing:
             last_date, balance = closing
-            entries.append(data.Balance(
-                meta=data.new_metadata(filepath, 0),
-                date=last_date + timedelta(days=1),
-                account=self.account_name,
-                amount=amount.Amount(balance, self.currency),
-                tolerance=None,
-                diff_amount=None,
-            ))
+            entries.append(
+                data.Balance(
+                    meta=data.new_metadata(filepath, 0),
+                    date=last_date + timedelta(days=1),
+                    account=self.account_name,
+                    amount=amount.Amount(balance, self.currency),
+                    tolerance=None,
+                    diff_amount=None,
+                )
+            )
 
         return entries
 
-    def date(self, filepath: str):
-        """Statement end date, used by beangulp when archiving."""
-        layout = self._get_layout(filepath)
-        if layout is None:
-            return None
-        period = extract_statement_period(
-            self._get_page_words(filepath), bbox=layout.statement_period_bbox
-        )
-        if period is None:
-            return None
-        return date(period.end_year, period.end_month, period.end_day)
+
+class TDSavingsImporter(TDBankImporter):
+    """Importer for TD savings PDF statements."""
+
+    NAME = "savings"
+
+
+class TDChequingImporter(TDBankImporter):
+    """Importer for TD chequing PDF statements."""
+
+    NAME = "chequing"
