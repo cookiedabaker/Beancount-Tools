@@ -53,3 +53,19 @@ def test_closing_balance_is_asserted(monkeypatch):
 
 def test_archive_date_is_period_end(monkeypatch):
     assert make_importer(monkeypatch).date("x.pdf") == date(2018, 1, 31)
+
+
+def test_overdrawn_balance_is_negative():
+    assert TDSavingsImporter("Assets:TD:Savings")._parse_amount("9.50OD") == -9.5
+
+
+def test_footer_below_table_is_ignored():
+    page = [PAGE[0] + [word(10, 360, "Overdraft"), word(50, 360, "Limit"),
+                       word(400, 360, "eriod")]]
+    rows, _ = extract_transactions_from_pdf(page, TD_SAVINGS_LAYOUT_PRE2020)
+    assert len(rows) == 2
+
+
+def test_duplicate_detection_is_off():
+    from importers.td import TDImporterBase
+    assert "deduplicate" in vars(TDImporterBase)
