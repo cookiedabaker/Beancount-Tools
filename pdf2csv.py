@@ -62,6 +62,7 @@ class TableLayout:
         identifier_bbox: bounding box encompassing the document indentifier
         identifier_text: text to test identification against
         fragmented_text: boolean for if text is returned fragmented from pymupdf
+        end_markers: tuple of strings that indicate the end of a page of transactions
     """
     columns: dict[str, ColumnBoundary]
     y_min: float
@@ -72,6 +73,7 @@ class TableLayout:
     identifier_bbox: Optional[BoundingBox] = None
     identifier_text: Optional[str] = None
     fragmented_text: bool = False
+    end_markers: tuple[str, ...] = ()
 
     def classify_column(self, x: float) -> str:
         """Return the column name for a given x coordinate, or 'unknown'."""
@@ -226,12 +228,9 @@ def extract_statement_period(
     """
     date_re = r"([A-Z]{3})(\d{1,2})/(\d{2})"
     for words_on_page in page_words:
-        words = [w for w in words_on_page
-                 if bbox is None or bbox.contains(w[0], w[1])]
+        words = [w for w in words_on_page if bbox is None or bbox.contains(w[0], w[1])]
         words.sort(key=lambda w: (round(w[1]), w[0]))
-        text = "".join(w[4] for w in words)
-
-        match = re.search(date_re + "-" + date_re, text)
+        match = re.search(date_re + "-" + date_re, "".join(w[4] for w in words))
         if match:
             m1, _, y1, m2, d2, y2 = match.groups()
             if m1 in MONTH_ABBR and m2 in MONTH_ABBR:
@@ -269,38 +268,39 @@ def extract_transactions_from_pdf(
         bbox=layout.statement_period_bbox,
     )
     
-    all_rows = []
+    rows_out = []
     for words_on_page in page_words:
-            # Collect words from a single page at a time, filtered to table y-range
+        # Collect words from a single page at a time, filtered to table y-range
         page_tokens = []
         for w in words_on_page:
             x0, y0, x1, y1, text, *_ = w
             if layout.y_min <= y0 <= layout.y_max:
                 page_tokens.append(WordToken(x0, y0, x1, y1, text, layout))
 
-            # Group into rows per-page so y-coords don't bleed across pages
-        all_rows.extend(group_into_rows(page_tokens, layout.y_tolerance))
+        # Group into rows per-page so y-coords don't bleed across pages
+        for row in group_into_rows(page_tokens, layout.y_tolerance):
+            bucketed = {}
+            for col_name in layout.columns:
+                words_in_col = [w for w in row if w.col == col_name]
 
-    rows_out = []
-    for row in all_rows:
-        bucketed = {}
-        for col_name in layout.columns:
-            words_in_col = [w for w in row if w.col == col_name]
+                if layout.fragmented_text:
+                    # Convert WordTokens back to tuples for join_fragments
+                    raw_tuples = [(w.x0, w.y0, w.x1, w.y1, w.text) for w in words_in_col]
+                    bucketed[col_name] = " ".join(join_fragments(raw_tuples))
+                else:
+                    bucketed[col_name] = " ".join(w.text for w in words_in_col).strip()
 
-            if layout.fragmented_text:
-                # Convert WordTokens back to tuples for join_fragments
-                raw_tuples = [(w.x0, w.y0, w.x1, w.y1, w.text) for w in words_in_col]
-                bucketed[col_name] = " ".join(join_fragments(raw_tuples))
-            else:
-                bucketed[col_name] = " ".join(w.text for w in words_in_col).strip()
+            description = bucketed.get(desc_col, "")
+            date_raw    = bucketed.get(date_col, "")
 
-        description = bucketed.get(desc_col, "")
-        date_raw    = bucketed.get(date_col, "")
+            # The table has ended: ignore the rest of this page
+            if description.startswith(layout.end_markers):
+                break
 
-        if not date_raw or description in layout.skip_descriptions:
-            continue
+            if not date_raw or description in layout.skip_descriptions:
+                continue
 
-        rows_out.append(bucketed)
+            rows_out.append(bucketed)
 
     return rows_out, period
 

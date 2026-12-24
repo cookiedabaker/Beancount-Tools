@@ -12,6 +12,8 @@ from pdf2csv import get_page_words, extract_statement_period, extract_transactio
 
 
 OPENING_LABELS = ("BALANCE FORWARD", "STARTING BALANCE")
+# Text that starts the fee summaries and notices printed below the table
+END_MARKERS = ("Account/Transaction Type", "Overdraft Limit", "ACCOUNT ISSUED BY")
 
 TD_BANK_LAYOUT_PRE2020 = TableLayout(
     columns = {
@@ -22,7 +24,8 @@ TD_BANK_LAYOUT_PRE2020 = TableLayout(
         "balance":     ColumnBoundary(min=460),
     },
     y_min = 302,
-    y_max = 590,
+    y_max = 750,
+    end_markers = END_MARKERS,
     skip_descriptions = ("DESCRIPTION",),
     statement_period_bbox=BoundingBox(x0=430, y0=250, x1=535, y1=275),
 )
@@ -36,7 +39,8 @@ TD_BANK_LAYOUT_POST2020 = TableLayout(
         "balance":     ColumnBoundary(min=452),
     },
     y_min = 297,
-    y_max = 592,
+    y_max = 750,
+    end_markers = END_MARKERS,
     skip_descriptions = ("DESCRIPTION",),
     statement_period_bbox=BoundingBox(x0=412, y0=238, x1=548, y1=255),
     fragmented_text=True
@@ -98,6 +102,12 @@ class TDImporterBase(BaseImporter):
         """Suggest a canonical filename for archiving."""
         return f"td_{self.NAME}.pdf"
 
+    def deduplicate(self, entries, existing) -> None:
+        """
+        Do nothing. Statements don't overlap, so similar-looking transactions
+        are real repeats and must not be commented out.
+        """
+
     # Keep last: this method name hides datetime.date for anything below it
     def date(self, filepath: str):
         """Statement end date, used by beangulp when archiving."""
@@ -120,6 +130,12 @@ class TDBankImporter(TDImporterBase):
             if period:
                 return period
         return None
+
+    def _parse_amount(self, raw: str):
+        """TD marks overdrawn balances with a trailing OD: make them negative."""
+        if raw.endswith("OD"):
+            return -super()._parse_amount(raw[:-2])
+        return super()._parse_amount(raw)
 
     def _get_layout(self, filepath: str) -> Optional[TableLayout]:
         """Choose the table layout from the statement's end month."""
