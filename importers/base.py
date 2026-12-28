@@ -1,3 +1,5 @@
+import re
+
 import beangulp
 from beangulp import mimetypes
 from beancount.core.number import D
@@ -12,9 +14,27 @@ class BaseImporter(beangulp.Importer):
 
     ACCEPTED_MIMETYPES = ()  # subclasses override this
 
-    def __init__(self, account_name: str, currency: str = "CAD"):
+    UNKNOWN_ACCOUNT  = "Expenses:FIXME"
+    TRANSFER_ACCOUNT = "Assets:ZeroSum:Transfers"
+
+    def __init__(self, account_name: str, currency: str = "CAD", rules=()):
+        """
+        Args:
+            account_name: Beancount account to post to
+            currency: currency of the account
+            rules: (regex, account) pairs that choose the other side of a
+                transaction from its description; the first match wins
+        """
         self.account_name = account_name
         self.currency = currency
+        self.rules = [(re.compile(pattern), account) for pattern, account in rules]
+
+    def counter_account(self, description: str) -> str:
+        """Return the account for the other side of a transaction."""
+        for pattern, account in self.rules:
+            if pattern.search(description):
+                return account
+        return self.UNKNOWN_ACCOUNT
 
     def account(self, filepath: str) -> str:
         return self.account_name

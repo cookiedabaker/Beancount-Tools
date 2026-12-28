@@ -12,6 +12,9 @@ from pdf2csv import get_page_words, extract_statement_period, extract_transactio
 
 
 OPENING_LABELS = ("BALANCE FORWARD", "STARTING BALANCE")
+# e.g. "AB123 TFR-TO 1234567": a reference, a direction and the other account
+TRANSFER_PATTERN = re.compile(r"^([A-Z0-9]{5}) TFR-(?:FR|TO) (\d{7}|C/C)$")
+
 # Text that starts the fee summaries and notices printed below the table
 END_MARKERS = ("Account/Transaction Type", "Overdraft Limit", "ACCOUNT ISSUED BY")
 
@@ -122,6 +125,29 @@ class TDBankImporter(TDImporterBase):
 
     NEW_FORMAT_DATE = date(2020, 11, 30)  # Date where the new format starts
 
+    def __init__(self, account_name: str, number: str = "", currency: str = "CAD",
+                 own_numbers=()):
+        """
+        Args:
+            own_numbers: numbers of your own TD accounts; transfers naming one
+                of them, or your TD credit card (C/C), go to the transfer account
+        """
+        super().__init__(account_name, number, currency)
+        # Descriptions show only the last 7 digits of an account number
+        tails = [re.sub(r"\D", "", n)[-7:] for n in own_numbers]
+        others = "|".join([t for t in tails if t] + ["C/C"])
+        self.rules = [(
+            re.compile(rf"^[A-Z0-9]{{5}} TFR-(?:FR|TO) (?:{others})$"),
+            self.TRANSFER_ACCOUNT,
+        )]
+
+    def _links(self, description: str, txn_date: date) -> frozenset:
+        """Link both sides of a transfer using TD's reference and the date."""
+        match = TRANSFER_PATTERN.match(description)
+        if not match:
+            return data.EMPTY_SET
+        return frozenset({f"td-{match[1]}-{txn_date:%Y%m%d}"})
+
     def _period(self, filepath: str) -> Optional[StatementPeriod]:
         """Try the pre-2020 header position, then the post-2020 one."""
         words = self._get_page_words(filepath)
@@ -213,7 +239,7 @@ class TDBankImporter(TDImporterBase):
                 payee=None,
                 narration=description,
                 tags=data.EMPTY_SET,
-                links=data.EMPTY_SET,
+                links=self._links(description, txn_date),
                 postings=[
                     data.Posting(
                         account=self.account_name,
@@ -224,7 +250,7 @@ class TDBankImporter(TDImporterBase):
                         meta=None,
                     ),
                     data.Posting(
-                        account="Expenses:FIXME",
+                        account=self.counter_account(description),
                         units=amount.Amount(-txn_amount, self.currency),
                         cost=None,
                         price=None,

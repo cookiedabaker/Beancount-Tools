@@ -69,3 +69,11 @@ def test_footer_below_table_is_ignored():
 def test_duplicate_detection_is_off():
     from importers.td import TDImporterBase
     assert "deduplicate" in vars(TDImporterBase)
+
+
+def test_only_own_transfers_go_to_transfer_account():
+    imp = TDSavingsImporter("Assets:TD:Savings", own_numbers=["0000-1234567"])
+    assert imp.counter_account("AB123 TFR-TO 1234567") == imp.TRANSFER_ACCOUNT
+    assert imp.counter_account("AB123 TFR-TO C/C") == imp.TRANSFER_ACCOUNT
+    assert imp.counter_account("AB123 TFR-FR 7654321") == imp.UNKNOWN_ACCOUNT
+    assert imp.counter_account("E-TRANSFER ***abc") == imp.UNKNOWN_ACCOUNT

@@ -9,8 +9,10 @@ TD_IMPORTERS = {
     "chequing": TDChequingImporter
 }
 
+OWN_NUMBERS = [entry["number"] for entry in TD_ACCOUNTS.values()]
+
 CONFIG = [
-    TD_IMPORTERS[kind](entry["account"], entry["number"])
+    TD_IMPORTERS[kind](entry["account"], entry["number"], own_numbers=OWN_NUMBERS)
     for kind, entry in TD_ACCOUNTS.items()
 ]
 
