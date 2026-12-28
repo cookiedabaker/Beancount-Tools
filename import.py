@@ -16,6 +16,11 @@ CONFIG = [
     for kind, entry in TD_ACCOUNTS.items()
 ]
 
+from importers.td_card import TDCreditCardImporter
+from settings import TD_CARD
+
+CONFIG.append(TDCreditCardImporter(TD_CARD["account"], TD_CARD["last4"]))
+
 if __name__ == "__main__":
     ingest = beangulp.Ingest(CONFIG)
     ingest()
