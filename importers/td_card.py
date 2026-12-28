@@ -135,6 +135,8 @@ def read_statement(pages: list) -> dict:
             row["foreign_amount"] = f"{match[1]} {match[2]}"
             row["exchange_rate"] = D(match[3])
             row["description"] = FOREIGN_RE.sub("", row["description"])
+        # Some lines start with a blank token, which would break the rules
+        row["description"] = " ".join(row["description"].split())
     return {"start": start, "end": end, "previous": previous,
             "new": new, "rows": rows}
 

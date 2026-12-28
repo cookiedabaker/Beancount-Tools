@@ -2,6 +2,7 @@
 import beangulp
 
 from importers.td import TDSavingsImporter, TDChequingImporter
+from importers.link_transfers import link_transfers
 from settings import TD_ACCOUNTS
 
 TD_IMPORTERS = {
@@ -22,5 +23,5 @@ from settings import TD_CARD
 CONFIG.append(TDCreditCardImporter(TD_CARD["account"], TD_CARD["last4"]))
 
 if __name__ == "__main__":
-    ingest = beangulp.Ingest(CONFIG)
+    ingest = beangulp.Ingest(CONFIG, hooks=[link_transfers])
     ingest()

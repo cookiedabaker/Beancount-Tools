@@ -54,7 +54,7 @@ if __name__ == "__main__":
         if BaseImporter.TRANSFER_ACCOUNT in accounts:
             sides.append((e.date, accounts[BaseImporter.TRANSFER_ACCOUNT],
                           e.narration, e.links or set()))
-        elif "TFR-" in (e.narration or ""):
+        elif re.search(r"TFR-|PAYMENT - THANK|TD VISA", e.narration or ""):
             unrouted.append(e)
 
     by_link, by_amount, unpaired = pair(sides)

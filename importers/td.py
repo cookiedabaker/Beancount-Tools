@@ -139,6 +139,10 @@ class TDBankImporter(TDImporterBase):
         self.rules = [(
             re.compile(rf"^[A-Z0-9]{{5}} TFR-(?:FR|TO) (?:{others})$"),
             self.TRANSFER_ACCOUNT,
+        ), (
+            # Card paid as a bill payment rather than a transfer
+            re.compile(r"^TD VISA "),
+            self.TRANSFER_ACCOUNT,
         )]
 
     def _links(self, description: str, txn_date: date) -> frozenset:
