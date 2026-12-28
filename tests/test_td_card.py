@@ -37,3 +37,8 @@ def test_statement_reconciles_and_reads_details():
     assert first["posting_date"] == date(2025, 12, 15)
     assert payment["posting_date"] == date(2026, 1, 3)
     assert payment["amount"] == -100
+
+
+def test_margin_code_beside_a_row_is_ignored():
+    page = PAGE_1 + line(211.6, (10, "1234567"))
+    assert len(read_statement([page])["rows"]) == 2

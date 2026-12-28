@@ -15,6 +15,7 @@ from pdf2csv import StatementPeriod
 
 # Left edges (x0) of the columns. Anything from TABLE_RIGHT on is the sidebar.
 POSTING_LEFT, DESCRIPTION_LEFT, AMOUNT_LEFT, TABLE_RIGHT = 90, 135, 285, 355
+TABLE_LEFT = 30   # left of this is a print code in the margin of even pages
 WRAP_GAP = 12  # wrapped lines are 10pt apart, separate transactions about 19pt
 
 AMOUNT_RE = re.compile(r"^-?\$[\d,]+\.\d{2}$")
@@ -32,6 +33,7 @@ def money(raw: str):
 def lines(words: list, tolerance: float = 3.0) -> list:
     """Group words into lines, top to bottom, each sorted left to right."""
     grouped = []
+    words = [w for w in words if w[0] >= TABLE_LEFT]
     for word in sorted(words, key=lambda w: (w[1], w[0])):
         if grouped and word[1] - grouped[-1][0][1] <= tolerance:
             grouped[-1].append(word)
