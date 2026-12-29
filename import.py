@@ -22,6 +22,14 @@ from settings import TD_CARD
 
 CONFIG.append(TDCreditCardImporter(TD_CARD["account"], TD_CARD["last4"]))
 
+from importers.td_csv import TDCsvImporter
+from settings import TD_CSV
+
+for kind, name_part in TD_CSV.items():
+    entry = TD_ACCOUNTS[kind]
+    CONFIG.append(TDCsvImporter(entry["account"], kind, name_part,
+                                own_numbers=OWN_NUMBERS))
+
 if __name__ == "__main__":
     ingest = beangulp.Ingest(CONFIG, hooks=[link_transfers])
     ingest()
